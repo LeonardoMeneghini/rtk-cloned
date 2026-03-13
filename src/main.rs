@@ -5,7 +5,9 @@ mod cc_economics;
 mod ccusage;
 mod config;
 mod container;
+mod context_cmd;
 mod curl_cmd;
+mod dedup;
 mod deps;
 mod diff_cmd;
 mod discover;
@@ -60,6 +62,7 @@ mod tsc_cmd;
 mod utils;
 mod verify_cmd;
 mod vitest_cmd;
+mod watch_cmd;
 mod wc_cmd;
 mod wget_cmd;
 
@@ -290,6 +293,31 @@ enum Commands {
     /// Run command and show heuristic summary
     Summary {
         /// Command to run and summarize
+        #[arg(trailing_var_arg = true, allow_hyphen_values = true)]
+        command: Vec<String>,
+    },
+
+    /// Combined git status + diff + log in one call (session-deduplicated)
+    Context {
+        /// Max recent commits to show
+        #[arg(short = 'n', long, default_value = "5")]
+        log_count: usize,
+    },
+
+    /// Run command and show only what changed since last run
+    Watch {
+        /// Command to run and diff against previous output
+        #[arg(trailing_var_arg = true, allow_hyphen_values = true, required = true)]
+        command: Vec<String>,
+    },
+
+    /// Clear watch cache (reset diff history)
+    #[command(name = "watch-clear", display_order = 93)]
+    WatchClear,
+
+    /// Deduplicate noisy command output (compile lines, warnings, etc.)
+    Dedup {
+        /// Command to run and deduplicate (omit to read from stdin)
         #[arg(trailing_var_arg = true, allow_hyphen_values = true)]
         command: Vec<String>,
     },
@@ -1568,6 +1596,53 @@ fn main() -> Result<()> {
             summary::run(&cmd, cli.verbose)?;
         }
 
+        Commands::Context { log_count } => {
+            context_cmd::run(log_count, cli.verbose)?;
+        }
+
+        Commands::Dedup { command } => {
+            let timer = tracking::TimedExecution::start();
+            let (raw_cmd, output) = if command.is_empty() {
+                // Read from stdin
+                use std::io::Read;
+                let mut buf = String::new();
+                std::io::stdin()
+                    .lock()
+                    .read_to_string(&mut buf)
+                    .context("Failed to read stdin")?;
+                ("(stdin)".to_string(), buf)
+            } else {
+                // Run command and capture output
+                let cmd_str = command.join(" ");
+                let result = if cfg!(target_os = "windows") {
+                    std::process::Command::new("cmd")
+                        .args(["/C", &cmd_str])
+                        .output()
+                } else {
+                    std::process::Command::new("sh")
+                        .args(["-c", &cmd_str])
+                        .output()
+                }
+                .context("Failed to execute command")?;
+                let stdout = String::from_utf8_lossy(&result.stdout);
+                let stderr = String::from_utf8_lossy(&result.stderr);
+                (cmd_str, format!("{}{}", stdout, stderr))
+            };
+            let deduped = dedup::dedup_output(&output);
+            let deduped = dedup::dedup_identical(&deduped);
+            println!("{}", deduped);
+            timer.track(&raw_cmd, "rtk dedup", &output, &deduped);
+        }
+
+        Commands::Watch { command } => {
+            let cmd_str = command.join(" ");
+            watch_cmd::run(&cmd_str, cli.verbose)?;
+        }
+
+        Commands::WatchClear => {
+            watch_cmd::clear()?;
+        }
+
         Commands::Grep {
             pattern,
             path,
@@ -2005,6 +2080,7 @@ fn main() -> Result<()> {
                 eprintln!("Proxy mode: {} {}", cmd_name, cmd_args.join(" "));
             }
 
+            // Raw passthrough mode: stream output and track usage
             let mut child = utils::resolved_command(cmd_name.as_ref())
                 .args(&cmd_args)
                 .stdout(Stdio::piped())
@@ -2138,6 +2214,10 @@ fn is_operational_command(cmd: &Commands) -> bool {
             | Commands::Docker { .. }
             | Commands::Kubectl { .. }
             | Commands::Summary { .. }
+            | Commands::Context { .. }
+            | Commands::Dedup { .. }
+            | Commands::Watch { .. }
+            | Commands::WatchClear
             | Commands::Grep { .. }
             | Commands::Wget { .. }
             | Commands::Vitest { .. }
