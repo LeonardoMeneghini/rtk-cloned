@@ -11,7 +11,21 @@ use crate::parser::{
     emit_degradation_warning, emit_passthrough_warning, extract_json_object, truncate_passthrough,
     FormatMode, OutputParser, ParseResult, TestFailure, TestResult, TokenFormatter,
 };
-use crate::Commands;
+
+#[derive(Debug, Clone, Copy)]
+pub enum TestFramework {
+    Jest,
+    Vitest,
+}
+
+impl TestFramework {
+    fn name(&self) -> &'static str {
+        match self {
+            TestFramework::Jest => "jest",
+            TestFramework::Vitest => "vitest",
+        }
+    }
+}
 
 /// Vitest JSON output structures (tool-specific format)
 #[derive(Debug, Deserialize)]
@@ -204,32 +218,19 @@ fn extract_failures_regex(output: &str) -> Vec<TestFailure> {
     failures
 }
 
-pub fn run_test(command: &Commands, args: &[String], verbose: u8) -> Result<i32> {
+pub fn run_test(framework: TestFramework, args: &[String], verbose: u8) -> Result<i32> {
     let timer = tracking::TimedExecution::start();
+    let framework_name = framework.name();
+    let mut cmd = package_manager_exec(framework_name);
 
-    let (framework, mut cmd) = match command {
-        Commands::Vitest { .. } => {
-            let framework = "vitest";
-            let mut cmd = package_manager_exec(framework);
-            cmd
-                // Force non-watch mode
-                .arg("run")
-                // Enable JSON structured output
-                .arg("--reporter=json");
-            (framework, cmd)
+    match framework {
+        TestFramework::Vitest => {
+            cmd.arg("run").arg("--reporter=json");
         }
-        Commands::Jest { .. } => {
-            let framework = "jest";
-            let mut cmd = package_manager_exec(framework);
-            cmd
-                // Force non-watch mode
-                .arg("--no-watch")
-                // Enable JSON structured output
-                .arg("--json");
-            (framework, cmd)
+        TestFramework::Jest => {
+            cmd.arg("--no-watch").arg("--json");
         }
-        _ => unreachable!(),
-    };
+    }
 
     for arg in args {
         if arg == "run"
@@ -242,7 +243,7 @@ pub fn run_test(command: &Commands, args: &[String], verbose: u8) -> Result<i32>
         cmd.arg(arg);
     }
 
-    let result = exec_capture(&mut cmd).context(format!("Failed to run {}", framework))?;
+    let result = exec_capture(&mut cmd).context(format!("Failed to run {}", framework_name))?;
     let combined = result.combined();
 
     // Parse output using VitestParser
@@ -252,24 +253,24 @@ pub fn run_test(command: &Commands, args: &[String], verbose: u8) -> Result<i32>
     let filtered = match parse_result {
         ParseResult::Full(data) => {
             if verbose > 0 {
-                eprintln!("{} run (Tier 1: Full JSON parse)", framework);
+                eprintln!("{} run (Tier 1: Full JSON parse)", framework_name);
             }
             data.format(mode)
         }
         ParseResult::Degraded(data, warnings) => {
             if verbose > 0 {
-                emit_degradation_warning(framework, &warnings.join(", "));
+                emit_degradation_warning(framework_name, &warnings.join(", "));
             }
             data.format(mode)
         }
         ParseResult::Passthrough(raw) => {
-            emit_passthrough_warning(framework, "All parsing tiers failed");
+            emit_passthrough_warning(framework_name, "All parsing tiers failed");
             raw
         }
     };
 
     if let Some(hint) =
-        crate::core::tee::tee_and_hint(&combined, format!("{}_run", framework).as_str(), result.exit_code)
+        crate::core::tee::tee_and_hint(&combined, format!("{}_run", framework_name).as_str(), result.exit_code)
     {
         println!("{}\n{}", filtered, hint);
     } else {
@@ -277,8 +278,8 @@ pub fn run_test(command: &Commands, args: &[String], verbose: u8) -> Result<i32>
     }
 
     timer.track(
-        format!("{} run", framework).as_str(),
-        format!("rtk {} run", framework).as_str(),
+        format!("{} run", framework_name).as_str(),
+        format!("rtk {} run", framework_name).as_str(),
         &combined,
         &filtered,
     );
