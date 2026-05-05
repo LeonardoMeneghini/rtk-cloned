@@ -11,10 +11,19 @@ use cmds::cloud::{aws_cmd, container, curl_cmd, psql_cmd, wget_cmd};
 use cmds::dotnet::{binlog, dotnet_cmd, dotnet_format_report, dotnet_trx};
 use cmds::git::{diff_cmd, gh_cmd, git, glab_cmd, gt_cmd};
 use cmds::go::{go_cmd, golangci_cmd};
+// JVM-MVN BEGIN
+use cmds::jvm::mvn_cmd;
+// JVM-MVN END
 use cmds::js::{
     lint_cmd, next_cmd, npm_cmd, playwright_cmd, pnpm_cmd, prettier_cmd, prisma_cmd, tsc_cmd,
     vitest_cmd,
 };
+// JVM-GRADLE BEGIN
+use cmds::jvm::gradle_cmd;
+// JVM-GRADLE END
+// JVM-ANT BEGIN
+use cmds::jvm::ant_cmd;
+// JVM-ANT END
 use cmds::python::{mypy_cmd, pip_cmd, pytest_cmd, ruff_cmd};
 use cmds::ruby::{rake_cmd, rspec_cmd, rubocop_cmd};
 use cmds::rust::{cargo_cmd, runner};
@@ -706,6 +715,29 @@ enum Commands {
         command: GoCommands,
     },
 
+    // JVM-MVN BEGIN
+    /// Maven (mvn) commands with compact output
+    Mvn {
+        #[command(subcommand)]
+        command: MvnCommands,
+    },
+    // JVM-MVN END
+
+    // JVM-GRADLE BEGIN
+    /// Gradle commands with compact output
+    Gradle {
+        #[command(subcommand)]
+        command: GradleCommands,
+    },
+    // JVM-GRADLE END
+
+    // JVM-ANT BEGIN
+    /// Apache Ant commands with compact output
+    Ant {
+        #[command(subcommand)]
+        command: AntCommands,
+    },
+    // JVM-ANT END
     /// Graphite (gt) stacked PR commands with compact output
     Gt {
         #[command(subcommand)]
@@ -1091,6 +1123,130 @@ enum GoCommands {
     #[command(external_subcommand)]
     Other(Vec<OsString>),
 }
+
+// JVM-MVN BEGIN
+#[derive(Debug, Subcommand)]
+enum MvnCommands {
+    /// Compile sources with compact output (maps to `mvn compile`)
+    Build {
+        #[arg(trailing_var_arg = true, allow_hyphen_values = true)]
+        args: Vec<String>,
+    },
+    /// Package the project with compact output
+    Package {
+        #[arg(trailing_var_arg = true, allow_hyphen_values = true)]
+        args: Vec<String>,
+    },
+    /// Clean build artifacts with compact output
+    Clean {
+        #[arg(trailing_var_arg = true, allow_hyphen_values = true)]
+        args: Vec<String>,
+    },
+    /// Install artifacts to the local repository with compact output
+    Install {
+        #[arg(trailing_var_arg = true, allow_hyphen_values = true)]
+        args: Vec<String>,
+    },
+    /// Run tests with compact output (surefire summary + failures)
+    Test {
+        #[arg(trailing_var_arg = true, allow_hyphen_values = true)]
+        args: Vec<String>,
+    },
+    /// Verify integration tests with compact output
+    Verify {
+        #[arg(trailing_var_arg = true, allow_hyphen_values = true)]
+        args: Vec<String>,
+    },
+    /// Passthrough: run any other mvn goal / plugin with noise-filtered output
+    #[command(external_subcommand)]
+    Other(Vec<OsString>),
+}
+// JVM-MVN END
+
+// JVM-GRADLE BEGIN
+#[derive(Debug, Subcommand)]
+enum GradleCommands {
+    /// Build the project with compact output
+    Build {
+        /// Additional gradle build arguments
+        #[arg(trailing_var_arg = true, allow_hyphen_values = true)]
+        args: Vec<String>,
+    },
+    /// Run tests with compact output
+    Test {
+        /// Additional gradle test arguments
+        #[arg(trailing_var_arg = true, allow_hyphen_values = true)]
+        args: Vec<String>,
+    },
+    /// Assemble the project with compact output
+    Assemble {
+        /// Additional gradle assemble arguments
+        #[arg(trailing_var_arg = true, allow_hyphen_values = true)]
+        args: Vec<String>,
+    },
+    /// Clean the project with compact output
+    Clean {
+        /// Additional gradle clean arguments
+        #[arg(trailing_var_arg = true, allow_hyphen_values = true)]
+        args: Vec<String>,
+    },
+    /// Run checks with compact output
+    Check {
+        /// Additional gradle check arguments
+        #[arg(trailing_var_arg = true, allow_hyphen_values = true)]
+        args: Vec<String>,
+    },
+    /// Run Spring Boot application with compact output
+    #[command(name = "bootRun")]
+    BootRun {
+        /// Additional gradle bootRun arguments
+        #[arg(trailing_var_arg = true, allow_hyphen_values = true)]
+        args: Vec<String>,
+    },
+    /// Passthrough: runs any unsupported gradle subcommand directly
+    #[command(external_subcommand)]
+    Other(Vec<OsString>),
+}
+// JVM-GRADLE END
+
+// JVM-ANT BEGIN
+#[derive(Debug, Subcommand)]
+enum AntCommands {
+    /// Run the `build` target with compact output (use Other to invoke the default target instead)
+    Build {
+        #[arg(trailing_var_arg = true, allow_hyphen_values = true)]
+        args: Vec<String>,
+    },
+    /// Clean build artifacts with compact output
+    Clean {
+        #[arg(trailing_var_arg = true, allow_hyphen_values = true)]
+        args: Vec<String>,
+    },
+    /// Run tests with compact output
+    Test {
+        #[arg(trailing_var_arg = true, allow_hyphen_values = true)]
+        args: Vec<String>,
+    },
+    /// Compile sources with compact output
+    Compile {
+        #[arg(trailing_var_arg = true, allow_hyphen_values = true)]
+        args: Vec<String>,
+    },
+    /// Package the project with compact output
+    Package {
+        #[arg(trailing_var_arg = true, allow_hyphen_values = true)]
+        args: Vec<String>,
+    },
+    /// Install artifacts with compact output
+    Install {
+        #[arg(trailing_var_arg = true, allow_hyphen_values = true)]
+        args: Vec<String>,
+    },
+    /// Passthrough: run any other ant target with noise-filtered output
+    #[command(external_subcommand)]
+    Other(Vec<OsString>),
+}
+// JVM-ANT END
 
 /// RTK-only subcommands that should never fall back to raw execution.
 /// If Clap fails to parse these, show the Clap error directly.
@@ -2080,6 +2236,77 @@ fn run_cli() -> Result<i32> {
             GoCommands::Other(args) => go_cmd::run_other(&args, cli.verbose)?,
         },
 
+        // JVM-MVN BEGIN
+        Commands::Mvn { command } => match command {
+            MvnCommands::Build { args } => {
+                mvn_cmd::run(mvn_cmd::MvnCommand::Build, &args, cli.verbose)?
+            }
+            MvnCommands::Package { args } => {
+                mvn_cmd::run(mvn_cmd::MvnCommand::Package, &args, cli.verbose)?
+            }
+            MvnCommands::Clean { args } => {
+                mvn_cmd::run(mvn_cmd::MvnCommand::Clean, &args, cli.verbose)?
+            }
+            MvnCommands::Install { args } => {
+                mvn_cmd::run(mvn_cmd::MvnCommand::Install, &args, cli.verbose)?
+            }
+            MvnCommands::Test { args } => {
+                mvn_cmd::run(mvn_cmd::MvnCommand::Test, &args, cli.verbose)?
+            }
+            MvnCommands::Verify { args } => {
+                mvn_cmd::run(mvn_cmd::MvnCommand::Verify, &args, cli.verbose)?
+            }
+            MvnCommands::Other(args) => mvn_cmd::run_passthrough(&args, cli.verbose)?,
+        },
+        // JVM-MVN END
+
+        // JVM-GRADLE BEGIN
+        Commands::Gradle { command } => match command {
+            GradleCommands::Build { args } => {
+                gradle_cmd::run(gradle_cmd::GradleCommand::Build, &args, cli.verbose)?
+            }
+            GradleCommands::Test { args } => {
+                gradle_cmd::run(gradle_cmd::GradleCommand::Test, &args, cli.verbose)?
+            }
+            GradleCommands::Assemble { args } => {
+                gradle_cmd::run(gradle_cmd::GradleCommand::Assemble, &args, cli.verbose)?
+            }
+            GradleCommands::Clean { args } => {
+                gradle_cmd::run(gradle_cmd::GradleCommand::Clean, &args, cli.verbose)?
+            }
+            GradleCommands::Check { args } => {
+                gradle_cmd::run(gradle_cmd::GradleCommand::Check, &args, cli.verbose)?
+            }
+            GradleCommands::BootRun { args } => {
+                gradle_cmd::run(gradle_cmd::GradleCommand::BootRun, &args, cli.verbose)?
+            }
+            GradleCommands::Other(args) => gradle_cmd::run_passthrough(&args, cli.verbose)?,
+        },
+        // JVM-GRADLE END
+
+        // JVM-ANT BEGIN
+        Commands::Ant { command } => match command {
+            AntCommands::Build { args } => {
+                ant_cmd::run(ant_cmd::AntCommand::Build, &args, cli.verbose)?
+            }
+            AntCommands::Clean { args } => {
+                ant_cmd::run(ant_cmd::AntCommand::Clean, &args, cli.verbose)?
+            }
+            AntCommands::Test { args } => {
+                ant_cmd::run(ant_cmd::AntCommand::Test, &args, cli.verbose)?
+            }
+            AntCommands::Compile { args } => {
+                ant_cmd::run(ant_cmd::AntCommand::Compile, &args, cli.verbose)?
+            }
+            AntCommands::Package { args } => {
+                ant_cmd::run(ant_cmd::AntCommand::Package, &args, cli.verbose)?
+            }
+            AntCommands::Install { args } => {
+                ant_cmd::run(ant_cmd::AntCommand::Install, &args, cli.verbose)?
+            }
+            AntCommands::Other(args) => ant_cmd::run_passthrough(&args, cli.verbose)?,
+        },
+        // JVM-ANT END
         Commands::Gt { command } => match command {
             GtCommands::Log { args } => gt_cmd::run_log(&args, cli.verbose)?,
             GtCommands::Submit { args } => gt_cmd::run_submit(&args, cli.verbose)?,
@@ -2432,6 +2659,9 @@ fn is_operational_command(cmd: &Commands) -> bool {
             | Commands::Go { .. }
             | Commands::GolangciLint { .. }
             | Commands::Gt { .. }
+            | Commands::Mvn { .. }
+            | Commands::Gradle { .. }
+            | Commands::Ant { .. }
     )
 }
 
