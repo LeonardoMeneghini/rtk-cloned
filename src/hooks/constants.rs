@@ -21,3 +21,5 @@ pub const OPENCODE_PLUGIN_FILE: &str = "rtk.ts";
 pub const CURSOR_DIR: &str = ".cursor";
 pub const CODEX_DIR: &str = ".codex";
 pub const GEMINI_DIR: &str = ".gemini";
+/// Default path for OpenCode SQLite database.
+pub const OPENCODE_DB_PATH: &str = ".local/share/opencode/opencode.db";
