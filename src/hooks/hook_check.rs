@@ -102,6 +102,11 @@ fn check_and_warn() -> Option<()> {
         HookStatus::Outdated => "[rtk] /!\\ Hook outdated — run `rtk init -g` to update",
     };
 
+    // Suppress if configured via config.toml or RTK_SUPPRESS_HOOK_WARNING env var
+    if crate::core::config::hook_warning_suppressed() {
+        return Some(());
+    }
+
     // Rate limit: warn once per day
     let marker = warn_marker_path()?;
     if let Ok(meta) = std::fs::metadata(&marker) {
