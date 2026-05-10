@@ -270,7 +270,9 @@ pub fn count_tokens(text: &str) -> usize {
 /// ```
 #[allow(dead_code)]
 pub fn detect_package_manager() -> &'static str {
-    if std::path::Path::new("pnpm-lock.yaml").exists() {
+    if std::path::Path::new("bun.lockb").exists() || std::path::Path::new("bun.lock").exists() {
+        "bun"
+    } else if std::path::Path::new("pnpm-lock.yaml").exists() {
         "pnpm"
     } else if std::path::Path::new("yarn.lock").exists() {
         "yarn"
@@ -287,6 +289,11 @@ pub fn package_manager_exec(tool: &str) -> Command {
     } else {
         let pm = detect_package_manager();
         match pm {
+            "bun" => {
+                let mut c = resolved_command("bunx");
+                c.arg("--").arg(tool);
+                c
+            }
             "pnpm" => {
                 let mut c = resolved_command("pnpm");
                 c.arg("exec").arg("--").arg(tool);
