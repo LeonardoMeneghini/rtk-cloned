@@ -3158,7 +3158,7 @@ fn resolve_qoder_dir() -> Result<PathBuf> {
 }
 
 /// Entry point for `rtk init --agent qoder`
-pub fn run_qoder_mode(global: bool, verbose: u8) -> Result<()> {
+pub fn run_qoder_mode(global: bool, ctx: InitContext) -> Result<()> {
     if global {
         let qoder_dir = resolve_qoder_dir()?;
         fs::create_dir_all(&qoder_dir).with_context(|| {
@@ -3167,10 +3167,10 @@ pub fn run_qoder_mode(global: bool, verbose: u8) -> Result<()> {
 
         // 1. Write RTK awareness instructions
         let rtk_md_path = qoder_dir.join(RTK_MD);
-        write_if_changed(&rtk_md_path, RTK_SLIM_QODER, RTK_MD, verbose)?;
+        write_if_changed(&rtk_md_path, RTK_SLIM_QODER, RTK_MD, ctx)?;
 
         // 2. Patch ~/.qoder/settings.json with PreToolUse hook
-        let hook_status = patch_qoder_settings(&qoder_dir, verbose)?;
+        let hook_status = patch_qoder_settings(&qoder_dir, ctx.verbose)?;
 
         println!("\nRTK configured for Qoder CLI (global).\n");
         println!("  RTK.md:        {}", rtk_md_path.display());
@@ -3192,10 +3192,10 @@ pub fn run_qoder_mode(global: bool, verbose: u8) -> Result<()> {
     } else {
         // Project-scoped: write RTK.md to CWD and patch AGENTS.md
         let rtk_md_path = PathBuf::from(RTK_MD);
-        write_if_changed(&rtk_md_path, RTK_SLIM_QODER, RTK_MD, verbose)?;
+        write_if_changed(&rtk_md_path, RTK_SLIM_QODER, RTK_MD, ctx)?;
 
         let agents_md_path = PathBuf::from(AGENTS_MD);
-        let added_ref = patch_agents_md(&agents_md_path, RTK_MD_REF, verbose)?;
+        let added_ref = patch_agents_md(&agents_md_path, RTK_MD_REF, ctx)?;
 
         // Write project-scoped hook config
         let project_qoder_dir = PathBuf::from(QODER_DIR);
@@ -3205,7 +3205,7 @@ pub fn run_qoder_mode(global: bool, verbose: u8) -> Result<()> {
                 project_qoder_dir.display()
             )
         })?;
-        let hook_status = patch_qoder_settings(&project_qoder_dir, verbose)?;
+        let hook_status = patch_qoder_settings(&project_qoder_dir, ctx.verbose)?;
 
         println!("\nRTK configured for Qoder CLI (project-scoped).\n");
         println!("  RTK.md:    {}", rtk_md_path.display());

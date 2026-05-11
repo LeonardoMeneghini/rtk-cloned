@@ -1806,7 +1806,7 @@ fn run_cli() -> Result<i32> {
                 }
                 hooks::init::run_antigravity_mode(ctx)?;
             } else if agent == Some(AgentTarget::Qoder) {
-                hooks::init::run_qoder_mode(global, cli.verbose)?;
+                hooks::init::run_qoder_mode(global, ctx)?;
             } else {
                 let install_opencode = opencode;
                 let install_claude = !opencode;
