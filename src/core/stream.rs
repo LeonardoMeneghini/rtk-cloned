@@ -95,6 +95,7 @@ pub struct RegexBlockFilter {
 
 #[cfg(test)]
 impl RegexBlockFilter {
+    #[allow(dead_code)] // public helper used by tests and available for future filters
     pub fn new(tool_name: &str, start_pattern: &str) -> Self {
         Self {
             start_re: Regex::new(start_pattern).unwrap_or_else(|e| {
