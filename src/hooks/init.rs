@@ -8,14 +8,15 @@ use std::path::{Path, PathBuf};
 use tempfile::NamedTempFile;
 
 use crate::hooks::constants::{
-    CONFIG_DIR, CURSOR_DIR, GEMINI_DIR, OPENCODE_PLUGIN_FILE, OPENCODE_SUBDIR, PLUGIN_SUBDIR,
+    CODEBUDDY_DIR, CONFIG_DIR, CURSOR_DIR, GEMINI_DIR, OPENCODE_PLUGIN_FILE, OPENCODE_SUBDIR,
+    PLUGIN_SUBDIR,
 };
 
 use super::constants::{
-    BEFORE_TOOL_KEY, CLAUDE_DIR, CLAUDE_HOOK_COMMAND, CODEX_DIR, CURSOR_HOOK_COMMAND,
-    GEMINI_HOOK_FILE, HERMES_DIR, HERMES_PLUGINS_SUBDIR, HERMES_PLUGIN_INIT_FILE,
-    HERMES_PLUGIN_MANIFEST_FILE, HERMES_PLUGIN_NAME, HOOKS_JSON, HOOKS_SUBDIR, PRE_TOOL_USE_KEY,
-    REWRITE_HOOK_FILE, SETTINGS_JSON,
+    BEFORE_TOOL_KEY, CLAUDE_DIR, CLAUDE_HOOK_COMMAND, CODEX_DIR, CODEBUDDY_HOOK_COMMAND,
+    CURSOR_HOOK_COMMAND, GEMINI_HOOK_FILE, HERMES_DIR, HERMES_PLUGINS_SUBDIR,
+    HERMES_PLUGIN_INIT_FILE, HERMES_PLUGIN_MANIFEST_FILE, HERMES_PLUGIN_NAME, HOOKS_JSON,
+    HOOKS_SUBDIR, PRE_TOOL_USE_KEY, REWRITE_HOOK_FILE, SETTINGS_JSON,
 };
 use super::integrity;
 
@@ -1005,6 +1006,91 @@ fn patch_settings_json_command(
     } else {
         println!("  Restart Claude Code. Test with: git status");
     }
+
+    Ok(PatchResult::Patched)
+}
+
+/// Patch settings.json in the given agent config directory with the RTK PreToolUse hook.
+/// Mirrors `patch_settings_json_command` but accepts an explicit directory instead of
+/// hard-coding the Claude config dir — used for agents whose config lives elsewhere
+/// (e.g. CodeBuddy Code's `~/.codebuddy/`).
+fn patch_settings_json_at(
+    agent_dir: &Path,
+    hook_command: &str,
+    mode: PatchMode,
+    ctx: InitContext,
+) -> Result<PatchResult> {
+    let InitContext { verbose, dry_run } = ctx;
+    let settings_path = agent_dir.join(SETTINGS_JSON);
+
+    // Read or create settings.json
+    let mut root = if settings_path.exists() {
+        let content = fs::read_to_string(&settings_path)
+            .with_context(|| format!("Failed to read {}", settings_path.display()))?;
+        if content.trim().is_empty() {
+            serde_json::json!({})
+        } else {
+            serde_json::from_str(&content)
+                .with_context(|| format!("Failed to parse {} as JSON", settings_path.display()))?
+        }
+    } else {
+        serde_json::json!({})
+    };
+
+    // Check idempotency
+    if hook_already_present(&root, hook_command) {
+        if verbose > 0 {
+            eprintln!("settings.json: hook already present");
+        }
+        return Ok(PatchResult::AlreadyPresent);
+    }
+
+    match mode {
+        PatchMode::Skip => {
+            return Ok(PatchResult::Skipped);
+        }
+        PatchMode::Ask => {
+            if dry_run {
+                println!(
+                    "[dry-run] would prompt before patching {}",
+                    settings_path.display()
+                );
+            } else if !prompt_user_consent(&settings_path)? {
+                return Ok(PatchResult::Declined);
+            }
+        }
+        PatchMode::Auto => {}
+    }
+
+    insert_hook_entry(&mut root, hook_command)?;
+
+    let serialized =
+        serde_json::to_string_pretty(&root).context("Failed to serialize settings.json")?;
+
+    if dry_run {
+        println!(
+            "[dry-run] would patch settings.json: {}",
+            settings_path.display()
+        );
+        if verbose > 0 {
+            println!("[dry-run] content:\n{}", serialized);
+        }
+        return Ok(PatchResult::WouldPatch);
+    }
+
+    // Backup original
+    if settings_path.exists() {
+        let backup_path = settings_path.with_extension("json.bak");
+        fs::copy(&settings_path, &backup_path)
+            .with_context(|| format!("Failed to backup to {}", backup_path.display()))?;
+        if verbose > 0 {
+            eprintln!("Backup: {}", backup_path.display());
+        }
+    }
+
+    // Atomic write
+    atomic_write(&settings_path, &serialized)?;
+    println!("\n  settings.json: hook added");
 
     Ok(PatchResult::Patched)
 }
@@ -3742,6 +3828,185 @@ pub fn run_copilot(ctx: InitContext) -> Result<()> {
         println!("\n  Works with VS Code Copilot Chat (transparent rewrite)");
         println!("  and Copilot CLI (deny-with-suggestion).");
         println!("\n  Restart your IDE or Copilot CLI session to activate.\n");
+    }
+
+    Ok(())
+}
+
+// ── CodeBuddy Code integration ──────────────────────────────
+
+const CODEBUDDY_MD: &str = "CODEBUDDY.md";
+
+// Embedded slim RTK awareness instructions for CodeBuddy Code
+const RTK_SLIM_CODEBUDDY: &str = include_str!("../../hooks/codebuddy/rtk-awareness.md");
+
+fn resolve_codebuddy_dir() -> Result<PathBuf> {
+    resolve_home_subdir(CODEBUDDY_DIR)
+}
+
+/// Entry point for `rtk init -g --agent codebuddy`
+pub fn run_codebuddy_mode(
+    global: bool,
+    hook_only: bool,
+    patch_mode: PatchMode,
+    ctx: InitContext,
+) -> Result<()> {
+    let InitContext { dry_run, .. } = ctx;
+    if !global {
+        anyhow::bail!(
+            "CodeBuddy Code support is global-only. Use: rtk init -g --agent codebuddy"
+        );
+    }
+
+    let codebuddy_dir = resolve_codebuddy_dir()?;
+    if !dry_run {
+        fs::create_dir_all(&codebuddy_dir).with_context(|| {
+            format!(
+                "Failed to create CodeBuddy config dir: {}",
+                codebuddy_dir.display()
+            )
+        })?;
+    }
+
+    // 1. Install CODEBUDDY.md (RTK awareness for CodeBuddy Code)
+    if !hook_only {
+        let codebuddy_md_path = codebuddy_dir.join(CODEBUDDY_MD);
+        write_if_changed(&codebuddy_md_path, RTK_SLIM_CODEBUDDY, CODEBUDDY_MD, ctx)?;
+    }
+
+    // 2. Patch ~/.codebuddy/settings.json with the PreToolUse hook
+    let result = patch_settings_json_at(&codebuddy_dir, CODEBUDDY_HOOK_COMMAND, patch_mode, ctx)?;
+
+    if dry_run {
+        print_dry_run_footer();
+    } else {
+        println!("\nCodeBuddy Code hook installed (global).\n");
+        if !hook_only {
+            println!(
+                "  CODEBUDDY.md: {}",
+                codebuddy_dir.join(CODEBUDDY_MD).display()
+            );
+        }
+        match result {
+            PatchResult::Patched => {}
+            PatchResult::AlreadyPresent => {
+                println!("  settings.json: hook already present");
+            }
+            PatchResult::Declined | PatchResult::Skipped => {
+                println!(
+                    "\n  To add manually, patch ~/.codebuddy/settings.json:\n  \
+                     {{\"hooks\": {{\"PreToolUse\": [{{\"matcher\": \"Bash\", \"hooks\": \
+                     [{{\"type\": \"command\", \"command\": \"rtk hook codebuddy\"}}]}}]}}}}"
+                );
+            }
+            PatchResult::WouldPatch => {}
+        }
+        println!("  Restart CodeBuddy Code. Test with: git status\n");
+    }
+    Ok(())
+}
+
+/// Remove CodeBuddy Code artifacts during uninstall.
+pub fn uninstall_codebuddy(global: bool, ctx: InitContext) -> Result<()> {
+    let InitContext { dry_run, .. } = ctx;
+    if !global {
+        anyhow::bail!("CodeBuddy uninstall only works with --global flag");
+    }
+
+    let codebuddy_dir = match resolve_codebuddy_dir() {
+        Ok(d) => d,
+        Err(_) => {
+            println!("RTK CodeBuddy support was not installed (nothing to remove)");
+            return Ok(());
+        }
+    };
+
+    let mut removed = Vec::new();
+
+    // Remove CODEBUDDY.md
+    let codebuddy_md = codebuddy_dir.join(CODEBUDDY_MD);
+    if codebuddy_md.exists() {
+        if dry_run {
+            println!(
+                "[dry-run] would remove CODEBUDDY.md: {}",
+                codebuddy_md.display()
+            );
+        } else {
+            fs::remove_file(&codebuddy_md)
+                .with_context(|| format!("Failed to remove {}", codebuddy_md.display()))?;
+        }
+        removed.push(format!("CODEBUDDY.md: {}", codebuddy_md.display()));
+    }
+
+    // Remove RTK hook from settings.json
+    let settings_path = codebuddy_dir.join(SETTINGS_JSON);
+    if settings_path.exists() {
+        remove_rtk_hook_from_settings(&settings_path, CODEBUDDY_HOOK_COMMAND, dry_run)?;
+        removed.push(format!(
+            "settings.json: removed RTK hook entry ({})",
+            settings_path.display()
+        ));
+    }
+
+    if !removed.is_empty() {
+        let header = if dry_run {
+            "[dry-run] would uninstall RTK (CodeBuddy Code):"
+        } else {
+            "RTK uninstalled (CodeBuddy Code):"
+        };
+        println!("{}", header);
+        for item in &removed {
+            println!("  - {}", item);
+        }
+        if !dry_run {
+            println!("\nRestart CodeBuddy Code to apply changes.");
+        }
+    } else {
+        println!("RTK CodeBuddy Code support was not installed (nothing to remove)");
+    }
+
+    if dry_run {
+        print_dry_run_footer();
+    }
+
+    Ok(())
+}
+
+/// Remove the RTK hook entry from a settings.json file.
+fn remove_rtk_hook_from_settings(
+    settings_path: &Path,
+    hook_command: &str,
+    dry_run: bool,
+) -> Result<()> {
+    let content = fs::read_to_string(settings_path)
+        .with_context(|| format!("Failed to read {}", settings_path.display()))?;
+    let mut settings: serde_json::Value = match serde_json::from_str(&content) {
+        Ok(v) => v,
+        Err(_) => return Ok(()),
+    };
+
+    let pre_tool_use_pointer = format!("/hooks/{}", PRE_TOOL_USE_KEY);
+    if let Some(arr) = settings
+        .pointer_mut(&pre_tool_use_pointer)
+        .and_then(|v| v.as_array_mut())
+    {
+        let before = arr.len();
+        arr.retain(|h| {
+            !h.get("command")
+                .and_then(|v| v.as_str())
+                .is_some_and(|c| c.contains(hook_command) || c.contains("rtk hook codebuddy"))
+        });
+        if arr.len() < before {
+            if dry_run {
+                println!(
+                    "[dry-run] would remove RTK hook from settings.json: {}",
+                    settings_path.display()
+                );
+            } else {
+                let new_content = serde_json::to_string_pretty(&settings)?;
+                fs::write(settings_path, new_content)?;
+            }
+        }
     }
 
     Ok(())
