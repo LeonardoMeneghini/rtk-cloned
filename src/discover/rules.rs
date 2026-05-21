@@ -521,6 +521,23 @@ pub const RULES: &[RtkRule] = &[
         subcmd_savings: &[],
         subcmd_status: &[],
     },
+    // PHP tooling
+    RtkRule {
+        pattern: r"^(?:php\s+)?(?:(?:vendor/bin|bin)/)?phpunit(?:\s|$)",
+        rtk_cmd: "rtk phpunit",
+        rewrite_prefixes: &[
+            "php vendor/bin/phpunit",
+            "php bin/phpunit",
+            "vendor/bin/phpunit",
+            "bin/phpunit",
+            "phpunit",
+        ],
+        category: "Tests",
+        savings_pct: 65.0,
+        subcmd_savings: &[],
+        subcmd_status: &[],
+    },
+    // AWS CLI
     RtkRule {
         pattern: r"^aws\s+",
         rtk_cmd: "rtk aws",
