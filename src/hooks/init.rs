@@ -15,13 +15,15 @@ use super::constants::{
     BEFORE_TOOL_KEY, CLAUDE_DIR, CLAUDE_HOOK_COMMAND, CODEX_DIR, CURSOR_HOOK_COMMAND,
     GEMINI_HOOK_FILE, HERMES_DIR, HERMES_PLUGINS_SUBDIR, HERMES_PLUGIN_INIT_FILE,
     HERMES_PLUGIN_MANIFEST_FILE, HERMES_PLUGIN_NAME, HOOKS_JSON, HOOKS_SUBDIR,
-    PI_CODING_AGENT_DIR_ENV, PI_DIR, PI_EXTENSIONS_SUBDIR, PI_LOCAL_DIR, PI_PLUGIN_FILE,
-    PRE_TOOL_USE_KEY, REWRITE_HOOK_FILE, SETTINGS_JSON,
+    OMP_GLOBAL_EXTENSION_PATH, OMP_PROJECT_EXTENSION_PATH, PI_CODING_AGENT_DIR_ENV, PI_DIR,
+    PI_EXTENSIONS_SUBDIR, PI_LOCAL_DIR, PI_PLUGIN_FILE, PRE_TOOL_USE_KEY, REWRITE_HOOK_FILE,
+    SETTINGS_JSON,
 };
 use super::integrity;
 
 // Embedded OpenCode plugin (auto-rewrite)
 const OPENCODE_PLUGIN: &str = include_str!("../../hooks/opencode/rtk.ts");
+const OMP_EXTENSION: &str = include_str!("../../hooks/omp/rtk.ts");
 
 // Embedded Pi extension (auto-rewrite)
 const PI_PLUGIN: &str = include_str!("../../hooks/pi/rtk.ts");
@@ -604,53 +606,90 @@ fn remove_hook_from_settings(ctx: InitContext) -> Result<bool> {
     Ok(removed)
 }
 
-/// Full uninstall for Claude, Gemini, Codex, Cursor, or Pi artifacts.
+/// Full uninstall for Claude, Gemini, Codex, Cursor, Pi, or OMP artifacts.
 pub fn uninstall(
     global: bool,
     gemini: bool,
     codex: bool,
     cursor: bool,
     pi: bool,
+    omp: bool,
     ctx: InitContext,
 ) -> Result<()> {
     let InitContext { verbose, dry_run } = ctx;
-    if codex {
-        uninstall_codex(global, ctx)?;
-        if dry_run {
-            print_dry_run_footer();
-        }
-        return Ok(());
-    }
 
-    if cursor {
-        if !global {
+    let selected_target = gemini || codex || cursor || pi || omp;
+    if selected_target {
+        if codex && !global {
+            anyhow::bail!(
+                "Uninstall only works with --global flag. For local projects, manually remove RTK from AGENTS.md"
+            );
+        }
+        if cursor && !global {
             anyhow::bail!("Cursor uninstall only works with --global flag");
         }
-        let cursor_removed = remove_cursor_hooks(ctx).context("Failed to remove Cursor hooks")?;
-        if !cursor_removed.is_empty() {
-            let header = if dry_run {
-                "[dry-run] would uninstall RTK (Cursor):"
-            } else {
-                "RTK uninstalled (Cursor):"
-            };
-            println!("{}", header);
-            for item in &cursor_removed {
-                println!("  - {}", item);
-            }
-            if !dry_run {
-                println!("\nRestart Cursor to apply changes.");
-            }
-        } else {
-            println!("RTK Cursor support was not installed (nothing to remove)");
+        if gemini && !global {
+            anyhow::bail!(
+                "Uninstall only works with --global flag. For local projects, manually remove RTK from GEMINI.md"
+            );
         }
+
+        if gemini {
+            let gemini_removed = uninstall_gemini(ctx)?;
+            if !gemini_removed.is_empty() {
+                let header = if dry_run {
+                    "[dry-run] would uninstall RTK (Gemini):"
+                } else {
+                    "RTK uninstalled (Gemini):"
+                };
+                println!("{}", header);
+                for item in &gemini_removed {
+                    println!("  - {}", item);
+                }
+                if !dry_run {
+                    println!("\nRestart Gemini CLI to apply changes.");
+                }
+            } else {
+                println!("RTK Gemini support was not installed (nothing to remove)");
+            }
+        }
+
+        if codex {
+            uninstall_codex(global, ctx)?;
+        }
+
+        if cursor {
+            let cursor_removed =
+                remove_cursor_hooks(ctx).context("Failed to remove Cursor hooks")?;
+            if !cursor_removed.is_empty() {
+                let header = if dry_run {
+                    "[dry-run] would uninstall RTK (Cursor):"
+                } else {
+                    "RTK uninstalled (Cursor):"
+                };
+                println!("{}", header);
+                for item in &cursor_removed {
+                    println!("  - {}", item);
+                }
+                if !dry_run {
+                    println!("\nRestart Cursor to apply changes.");
+                }
+            } else {
+                println!("RTK Cursor support was not installed (nothing to remove)");
+            }
+        }
+
+        if pi {
+            uninstall_pi(global, ctx)?;
+        }
+
+        if omp {
+            uninstall_omp(global, ctx)?;
+        }
+
         if dry_run {
             print_dry_run_footer();
         }
-        return Ok(());
-    }
-
-    if pi {
-        uninstall_pi(global, ctx)?;
         return Ok(());
     }
 
@@ -660,32 +699,6 @@ pub fn uninstall(
 
     let claude_dir = resolve_claude_dir()?;
     let mut removed = Vec::new();
-
-    // Also uninstall Gemini artifacts if --gemini or always (clean everything)
-    if gemini {
-        let gemini_removed = uninstall_gemini(ctx)?;
-        removed.extend(gemini_removed);
-        if !removed.is_empty() {
-            let header = if dry_run {
-                "[dry-run] would uninstall RTK (Gemini):"
-            } else {
-                "RTK uninstalled (Gemini):"
-            };
-            println!("{}", header);
-            for item in &removed {
-                println!("  - {}", item);
-            }
-            if !dry_run {
-                println!("\nRestart Gemini CLI to apply changes.");
-            }
-        } else {
-            println!("RTK Gemini support was not installed (nothing to remove)");
-        }
-        if dry_run {
-            print_dry_run_footer();
-        }
-        return Ok(());
-    }
 
     // 1. Remove legacy hook file (if exists from old installation)
     let hook_path = claude_dir.join(HOOKS_SUBDIR).join(REWRITE_HOOK_FILE);
@@ -1741,6 +1754,158 @@ fn run_antigravity_mode_at(base_dir: &Path, ctx: InitContext) -> Result<()> {
         println!("  Antigravity will now use rtk commands for token savings.");
         println!("  Test with: git status\n");
     }
+
+    Ok(())
+}
+
+// ─── Oh My Pi (OMP) support ────────────────────────────────────
+
+const OMP_EXTENSION_MARKER: &str = "// RTK - Rust Token Killer";
+
+fn omp_extension_contains_rtk(existing: &str) -> bool {
+    existing.contains(OMP_EXTENSION_MARKER)
+}
+
+fn omp_extension_matches_stock(existing: &str) -> bool {
+    existing.trim() == OMP_EXTENSION.trim()
+}
+
+fn resolve_omp_extension_path(global: bool) -> Result<PathBuf> {
+    let base_dir = if global {
+        dirs::home_dir().context("Cannot determine home directory. Is $HOME set?")?
+    } else {
+        std::env::current_dir()?
+    };
+
+    Ok(if global {
+        base_dir.join(OMP_GLOBAL_EXTENSION_PATH)
+    } else {
+        base_dir.join(OMP_PROJECT_EXTENSION_PATH)
+    })
+}
+
+fn install_omp_extension_file(extension_path: &Path, ctx: InitContext) -> Result<bool> {
+    let InitContext { dry_run, .. } = ctx;
+    if !dry_run {
+        if let Some(parent) = extension_path
+            .parent()
+            .filter(|parent| !parent.as_os_str().is_empty())
+        {
+            fs::create_dir_all(parent)
+                .with_context(|| format!("Failed to create directory: {}", parent.display()))?;
+        }
+    }
+
+    write_if_changed(extension_path, OMP_EXTENSION, "OMP extension", ctx)
+}
+
+pub fn run_omp_mode(global: bool, ctx: InitContext) -> Result<()> {
+    let InitContext { dry_run, .. } = ctx;
+    let extension_path = resolve_omp_extension_path(global)?;
+    let installed = install_omp_extension_file(&extension_path, ctx)?;
+
+    if dry_run {
+        print_dry_run_footer();
+    } else if installed {
+        if global {
+            println!("\nRTK configured for Oh My Pi (global).\n");
+            println!("  Extension: {} (installed)", extension_path.display());
+        } else {
+            println!("\nRTK configured for Oh My Pi in this project.\n");
+            println!("  Extension: {} (installed)", extension_path.display());
+        }
+        println!("  Restart OMP. Test with: git status\n");
+    } else {
+        println!("\nRTK already configured for Oh My Pi.\n");
+        println!(
+            "  Extension: {} (already present)",
+            extension_path.display()
+        );
+    }
+
+    Ok(())
+}
+
+pub fn uninstall_omp(global: bool, ctx: InitContext) -> Result<()> {
+    let InitContext { verbose, dry_run } = ctx;
+    let extension_path = resolve_omp_extension_path(global)?;
+
+    if !extension_path.exists() {
+        println!("RTK was not installed for Oh My Pi (nothing to remove)");
+        return Ok(());
+    }
+
+    let content = fs::read_to_string(&extension_path)
+        .with_context(|| format!("Failed to read OMP extension: {}", extension_path.display()))?;
+
+    if omp_extension_matches_stock(&content) {
+        if dry_run {
+            println!(
+                "[dry-run] would remove OMP extension: {}",
+                extension_path.display()
+            );
+        } else {
+            fs::remove_file(&extension_path).with_context(|| {
+                format!(
+                    "Failed to remove OMP extension: {}",
+                    extension_path.display()
+                )
+            })?;
+            if verbose > 0 {
+                eprintln!("Removed OMP extension: {}", extension_path.display());
+            }
+            println!("RTK uninstalled for Oh My Pi:");
+            println!("  - Extension: {}", extension_path.display());
+        }
+    } else if omp_extension_contains_rtk(&content) {
+        anyhow::bail!(
+            "OMP extension at {} contains RTK content that does not match the stock extension. Remove the file manually.",
+            extension_path.display()
+        );
+    } else {
+        println!("RTK was not installed for Oh My Pi (nothing to remove)");
+    }
+
+    Ok(())
+}
+
+fn print_omp_extension_status(label: &str, extension_path: &Path) -> Result<()> {
+    if extension_path.exists() {
+        let content = fs::read_to_string(extension_path)?;
+        if omp_extension_matches_stock(&content) {
+            println!("[ok] {}: {}", label, extension_path.display());
+        } else if omp_extension_contains_rtk(&content) {
+            println!(
+                "[warn] {}: {} contains RTK content but differs from the stock OMP extension",
+                label,
+                extension_path.display()
+            );
+        } else {
+            println!(
+                "[--] {}: {} exists but rtk is not configured",
+                label,
+                extension_path.display()
+            );
+        }
+    } else {
+        println!("[--] {}: {} (not found)", label, extension_path.display());
+    }
+    Ok(())
+}
+
+fn show_omp_config() -> Result<()> {
+    let global_extension = resolve_omp_extension_path(true)?;
+    let project_extension = resolve_omp_extension_path(false)?;
+
+    println!("rtk Configuration (Oh My Pi):\n");
+    print_omp_extension_status("Global extension", &global_extension)?;
+    print_omp_extension_status("Project extension", &project_extension)?;
+
+    println!("\nUsage:");
+    println!("  rtk init --agent omp                 # Configure ./.omp/extensions/rtk.ts");
+    println!("  rtk init -g --agent omp              # Configure ~/.omp/agent/extensions/rtk.ts");
+    println!("  rtk init --agent omp --uninstall     # Remove project OMP RTK extension");
+    println!("  rtk init -g --agent omp --uninstall  # Remove global OMP RTK extension");
 
     Ok(())
 }
@@ -2818,8 +2983,9 @@ fn uninstall_pi(global: bool, ctx: InitContext) -> Result<()> {
     let InitContext { verbose, dry_run } = ctx;
     let plugin_path = pi_plugin_path_for_scope(global)?;
     let mut removed: Vec<String> = Vec::new();
+    let plugin_exists = plugin_path.exists();
 
-    if plugin_path.exists() {
+    if plugin_exists {
         if dry_run {
             println!(
                 "[dry-run] would remove Pi extension: {}",
@@ -2838,7 +3004,9 @@ fn uninstall_pi(global: bool, ctx: InitContext) -> Result<()> {
     }
 
     if dry_run {
-        print_dry_run_footer();
+        if !plugin_exists {
+            println!("RTK Pi extension was not installed (nothing to remove)");
+        }
     } else if !removed.is_empty() {
         println!("RTK uninstalled (Pi):");
         for item in &removed {
@@ -3265,9 +3433,12 @@ fn remove_cursor_hook_from_json(root: &mut serde_json::Value) -> bool {
 }
 
 /// Show current rtk configuration
-pub fn show_config(codex: bool) -> Result<()> {
+pub fn show_config(codex: bool, omp: bool) -> Result<()> {
     if codex {
         return show_codex_config();
+    }
+    if omp {
+        return show_omp_config();
     }
 
     show_claude_config()
@@ -5603,7 +5774,16 @@ mod tests {
         let tmp = TempDir::new().unwrap();
         with_claude_dir_override(&tmp, |claude_dir| {
             run_default_mode(true, PatchMode::Auto, false, InitContext::default()).unwrap();
-            uninstall(true, false, false, false, false, InitContext::default()).unwrap();
+            uninstall(
+                true,
+                false,
+                false,
+                false,
+                false,
+                false,
+                InitContext::default(),
+            )
+            .unwrap();
 
             assert!(!claude_dir.join(RTK_MD).exists(), "RTK.md must be removed");
             let settings_content =
@@ -5731,7 +5911,7 @@ mod tests {
                 dry_run: true,
                 ..Default::default()
             };
-            uninstall(true, false, false, false, false, dry).unwrap();
+            uninstall(true, false, false, false, false, false, dry).unwrap();
 
             // Files must still exist with identical content
             assert!(
@@ -5957,7 +6137,16 @@ mod tests {
             let plugin = pi_dir.join(PI_EXTENSIONS_SUBDIR).join(PI_PLUGIN_FILE);
             assert!(plugin.exists());
 
-            uninstall(true, false, false, false, true, InitContext::default()).unwrap();
+            uninstall(
+                true,
+                false,
+                false,
+                false,
+                true,
+                false,
+                InitContext::default(),
+            )
+            .unwrap();
 
             assert!(!plugin.exists(), "plugin must be removed");
         });
@@ -5971,7 +6160,15 @@ mod tests {
         std::env::set_current_dir(tmp.path()).unwrap();
 
         run_pi_mode(false, InitContext::default()).unwrap();
-        let result = uninstall(false, false, false, false, true, InitContext::default());
+        let result = uninstall(
+            false,
+            false,
+            false,
+            false,
+            true,
+            false,
+            InitContext::default(),
+        );
         std::env::set_current_dir(&cwd).unwrap();
         result.unwrap();
 
@@ -6070,6 +6267,7 @@ mod tests {
                 false,
                 false,
                 true,
+                false,
                 InitContext {
                     verbose: 0,
                     dry_run: true,
@@ -6108,6 +6306,7 @@ mod tests {
             false,
             false,
             true,
+            false,
             InitContext {
                 verbose: 0,
                 dry_run: true,
