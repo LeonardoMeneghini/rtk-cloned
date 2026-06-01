@@ -840,7 +840,17 @@ fn rewrite_segment_inner(
     // Try each rewrite prefix (longest first) with word-boundary check
     for &prefix in rule.rewrite_prefixes {
         if let Some(rest) = strip_word_prefix(cmd_part, prefix) {
-            let rewritten = if rest.is_empty() {
+            // `rg` and `grep` both rewrite to `rtk grep`. A flagless rg pattern
+            // is in rg's native regex dialect, so tag it with -E: that routes it
+            // to rg's default engine unchanged, instead of letting rtk translate
+            // it as grep BRE (which would mangle `()`/`+`/`?`/`|`, #1436
+            // follow-up). The flag trails because the pattern is rtk grep's first
+            // positional. Flagged rg (`rg -P 'x'`) already carries its own
+            // dialect, so it is left to the normal path; `grep` keeps BRE.
+            let tag_rg_native = prefix == "rg" && !rest.is_empty() && !rest.starts_with('-');
+            let rewritten = if tag_rg_native {
+                format!("rtk grep {} -E{}", rest, redirect_suffix)
+            } else if rest.is_empty() {
                 format!("{}{}", rule.rtk_cmd, redirect_suffix)
             } else {
                 format!("{} {}{}", rule.rtk_cmd, rest, redirect_suffix)
@@ -1415,9 +1425,37 @@ mod tests {
 
     #[test]
     fn test_rewrite_rg_pattern() {
+        // Flagless rg-origin rewrites get a trailing -E so the pattern goes to
+        // rg's native engine, not rtk's BRE translation. The flag trails because
+        // the pattern is rtk grep's first positional.
         assert_eq!(
             rewrite_command_no_prefixes("rg \"fn main\"", &[]),
-            Some("rtk grep \"fn main\"".into())
+            Some("rtk grep \"fn main\" -E".into())
+        );
+    }
+
+    #[test]
+    fn test_rewrite_rg_vs_grep_dialect() {
+        // #1436 follow-up: `rg` carries rg-regex semantics, so a flagless rg
+        // rewrite skips rtk's BRE translation via -E; `grep` keeps the BRE
+        // default.
+        assert_eq!(
+            rewrite_command_no_prefixes("rg 'foo(bar)+'", &[]),
+            Some("rtk grep 'foo(bar)+' -E".into())
+        );
+        assert_eq!(
+            rewrite_command_no_prefixes("grep 'foo(bar)+'", &[]),
+            Some("rtk grep 'foo(bar)+'".into())
+        );
+    }
+
+    #[test]
+    fn test_rewrite_rg_with_leading_flag_not_tagged() {
+        // Flagged rg already carries its own dialect; we must NOT append -E (it
+        // would override the user's flag and would not parse as a leading flag).
+        assert_eq!(
+            rewrite_command_no_prefixes("rg -i 'foo'", &[]),
+            Some("rtk grep -i 'foo'".into())
         );
     }
 
