@@ -14,6 +14,7 @@ pub fn resolve_filter(name: &str) -> Option<fn(&str) -> String> {
         "pytest" => Some(crate::cmds::python::pytest_cmd::filter_pytest_output),
         "go-test" => Some(go_test_wrapper),
         "go-build" => Some(crate::cmds::go::go_cmd::filter_go_build),
+        "ctest" => Some(crate::cmds::system::ctest_cmd::filter_ctest_output),
         "tsc" => Some(crate::cmds::js::tsc_cmd::filter_tsc_output),
         "vitest" => Some(vitest_wrapper),
         "grep" | "rg" => Some(grep_wrapper),
@@ -153,6 +154,13 @@ pub fn auto_detect_filter(input: &str) -> fn(&str) -> String {
         return crate::cmds::python::pytest_cmd::filter_pytest_output;
     }
 
+    if first_1k.contains("Test project")
+        && first_1k.contains("Test #")
+        && first_1k.contains("tests passed")
+    {
+        return crate::cmds::system::ctest_cmd::filter_ctest_output;
+    }
+
     let first_trimmed = first_1k.trim_start();
     if first_trimmed.starts_with('{') && first_1k.contains("\"Action\"") {
         return go_test_wrapper;
@@ -229,7 +237,7 @@ pub fn run(filter_name: Option<&str>, passthrough: bool) -> Result<()> {
         Some(name) => resolve_filter(name).ok_or_else(|| {
             anyhow::anyhow!(
                 "Unknown filter '{}'. Available: cargo-test, pytest, go-test, go-build, \
-                 tsc, vitest, grep, rg, find, fd, git-log, git-diff, git-status, \
+                 ctest, tsc, vitest, grep, rg, find, fd, git-log, git-diff, git-status, \
                  log, mypy, ruff-check, ruff-format, prettier",
                 name
             )
@@ -283,6 +291,11 @@ mod tests {
     #[test]
     fn test_resolve_filter_go_test() {
         assert!(resolve_filter("go-test").is_some());
+    }
+
+    #[test]
+    fn test_resolve_filter_ctest() {
+        assert!(resolve_filter("ctest").is_some());
     }
 
     #[test]
@@ -352,6 +365,17 @@ mod tests {
         let f = auto_detect_filter(input);
         let out = f(input);
         assert!(!out.is_empty());
+    }
+
+    #[test]
+    fn test_auto_detect_ctest() {
+        let input = "Test project /tmp/build\n\
+1/1 Test #1: smoke ...........................   Passed    0.01 sec\n\
+100% tests passed, 0 tests failed out of 1\n\
+Total Test time (real) =   0.01 sec\n";
+        let f = auto_detect_filter(input);
+        let out = f(input);
+        assert!(out.contains("ctest: 1/1 passed"), "out={}", out);
     }
 
     #[test]
