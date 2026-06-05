@@ -33,7 +33,13 @@ function tryRewrite(command: string): string | null {
       .toString()
       .trim();
     return result && result !== command ? result : null;
-  } catch {
+  } catch (e: any) {
+    // rtk rewrite returns exit code 3 when it has a rewrite suggestion
+    // but non-zero codes cause execSync to throw — check stdout
+    if (e?.stdout) {
+      const result = String(e.stdout).trim();
+      if (result && result !== command) return result;
+    }
     return null;
   }
 }
