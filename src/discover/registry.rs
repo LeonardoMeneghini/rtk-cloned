@@ -1901,6 +1901,25 @@ mod tests {
     }
 
     #[test]
+    fn test_classify_gh_search() {
+        for command in [
+            "gh search repos rtk",
+            "gh search issues kubectl",
+            "gh search prs claude",
+            "gh search code 'fn main'",
+            "gh search commits initial",
+        ] {
+            assert!(matches!(
+                classify_command(command),
+                Classification::Supported {
+                    rtk_equivalent: "rtk gh",
+                    ..
+                }
+            ));
+        }
+    }
+
+    #[test]
     fn test_classify_glab_mr() {
         assert!(matches!(
             classify_command("glab mr list"),
@@ -3357,6 +3376,45 @@ mod tests {
             rewrite_command_no_prefixes("gh pr list", &[]),
             Some("rtk gh pr list".into())
         );
+    }
+
+    #[test]
+    fn test_rewrite_gh_search() {
+        for (command, expected) in [
+            (
+                "gh search repos rtk --limit 5",
+                "rtk gh search repos rtk --limit 5",
+            ),
+            ("gh search issues kubectl", "rtk gh search issues kubectl"),
+            ("gh search prs claude", "rtk gh search prs claude"),
+            ("gh search code 'fn main'", "rtk gh search code 'fn main'"),
+            ("gh search commits initial", "rtk gh search commits initial"),
+        ] {
+            assert_eq!(rewrite_command(command, &[]), Some(expected.into()));
+        }
+    }
+
+    #[test]
+    fn test_rewrite_gh_search_structured_output_skipped() {
+        for command in [
+            "gh search repos rtk --json name,url",
+            "gh search issues kubectl --json number,title --jq '.[].number'",
+            "gh search prs claude --template '{{.title}}'",
+        ] {
+            assert_eq!(rewrite_command(command, &[]), None);
+        }
+    }
+
+    #[test]
+    fn test_rewrite_gh_subcommands_require_word_boundary() {
+        for command in [
+            "gh searching repos rtk",
+            "gh repository view owner/repo",
+            "gh apis repos/owner/repo",
+            "gh release-notes",
+        ] {
+            assert_eq!(rewrite_command(command, &[]), None);
+        }
     }
 
     // --- #508: RTK_DISABLED detection helpers ---
