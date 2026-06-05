@@ -8,6 +8,106 @@ use anyhow::{Context, Result};
 use regex::Regex;
 use std::collections::HashMap;
 
+/// Regex dialect selected by a grep dialect flag. [`detect_syntax`] returns
+/// `None` for grep's POSIX default (BRE), so there is no separate "default"
+/// variant to disambiguate at the call site.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum RegexSyntax {
+    /// Extended Regular Expression (`-E`/`--extended-regexp`).
+    Ere,
+    /// Explicit Basic Regular Expression (`-G`/`--basic-regexp`).
+    Basic,
+    /// Perl-Compatible Regular Expression (`-P`/`--perl-regexp`).
+    Pcre,
+    /// Fixed string, no regex (`-F`/`--fixed-strings`).
+    Fixed,
+}
+
+/// Returns the regex dialect requested via a grep dialect flag, or `None` for
+/// the POSIX default (BRE — what plain `grep` uses with no dialect flag).
+///
+/// Matches GNU grep semantics: the LAST dialect flag wins (`-E -F` → Fixed), and
+/// a dialect char bundled in a short cluster counts too (`-iE` → Ere). Scanning
+/// stops at `--` (everything after is an operand) and at `=` within a token (so
+/// a `--color=…` value can't false-trigger).
+fn detect_syntax(extra_args: &[String]) -> Option<RegexSyntax> {
+    let mut syntax = None;
+    for arg in extra_args {
+        if arg == "--" {
+            break;
+        }
+        match arg.as_str() {
+            "-E" | "--extended-regexp" => syntax = Some(RegexSyntax::Ere),
+            "-G" | "--basic-regexp" => syntax = Some(RegexSyntax::Basic),
+            "-P" | "--perl-regexp" => syntax = Some(RegexSyntax::Pcre),
+            "-F" | "--fixed-strings" => syntax = Some(RegexSyntax::Fixed),
+            other => {
+                // Short flag or bundled cluster (`-iE`): a single leading dash,
+                // scan its chars until `=`. Last dialect char wins.
+                if let Some(rest) = other.strip_prefix('-') {
+                    if rest.starts_with('-') {
+                        continue;
+                    }
+                    for ch in rest.chars() {
+                        match ch {
+                            '=' => break,
+                            'E' => syntax = Some(RegexSyntax::Ere),
+                            'G' => syntax = Some(RegexSyntax::Basic),
+                            'P' => syntax = Some(RegexSyntax::Pcre),
+                            'F' => syntax = Some(RegexSyntax::Fixed),
+                            _ => {}
+                        }
+                    }
+                }
+            }
+        }
+    }
+    syntax
+}
+
+/// Translates a POSIX BRE pattern (grep's default) into an equivalent regex for
+/// ripgrep.
+///
+/// In BRE the metacharacters are the *escaped* forms (`\(`, `\)`, `\+`, `\?`,
+/// `\{`, `\}`, `\|`) and the bare characters are literals; rg uses the inverse
+/// convention. A leading bare `*` is also a literal in BRE. `.` and a non-leading
+/// `*` keep their meaning, so `\.`/`\*` and `.`/`*` pass through unchanged.
+///
+/// This fixes issue #1436: `delete()` is a literal match in BRE, but feeding it
+/// straight to rg treats `()` as an empty group and matches every `delete`.
+fn bre_to_pcre(bre: &str) -> String {
+    let mut out = String::with_capacity(bre.len() + 8);
+    let mut chars = bre.chars();
+    let mut at_start = true;
+    while let Some(ch) = chars.next() {
+        match ch {
+            '\\' => match chars.next() {
+                // Escaped BRE metacharacter -> unescape so rg treats it as one.
+                Some(c @ ('+' | '?' | '|' | '(' | ')' | '{' | '}')) => out.push(c),
+                // Escaped backslash -> a literal backslash in both dialects.
+                Some('\\') => out.push_str(r"\\"),
+                // Any other escape (`\.`, `\*`, `\d`) -> keep verbatim.
+                Some(c) => {
+                    out.push('\\');
+                    out.push(c);
+                }
+                // Trailing lone backslash -> keep as-is.
+                None => out.push('\\'),
+            },
+            // A leading `*` has nothing to quantify in BRE, so it is literal.
+            '*' if at_start => out.push_str(r"\*"),
+            // Bare BRE metacharacters are literals -> escape them for rg.
+            '+' | '?' | '|' | '(' | ')' | '{' | '}' => {
+                out.push('\\');
+                out.push(ch);
+            }
+            _ => out.push(ch),
+        }
+        at_start = false;
+    }
+    out
+}
+
 #[allow(clippy::too_many_arguments)]
 pub fn run(
     pattern: &str,
@@ -25,26 +125,52 @@ pub fn run(
         eprintln!("grep: '{}' in {}", pattern, path);
     }
 
-    // Fix: convert BRE alternation \| → | for rg (which uses PCRE-style regex)
-    let rg_pattern = pattern.replace(r"\|", "|");
+    // issue #1436: rtk runs `rg`, whose regex dialect differs from grep's.
+    // grep defaults to POSIX BRE, where `()`, `+`, `?`, `{`, `}` are literals
+    // and `\(`, `\+`, … are the metacharacters; rg uses the inverse. Feeding a
+    // BRE pattern straight to rg silently broadens matches (e.g. `delete()`
+    // matches every `delete`). Translate BRE → rg regex; the explicit dialects
+    // pass through with the matching rg flag.
+    let syntax = detect_syntax(extra_args);
+    let rg_pattern = match syntax {
+        None | Some(RegexSyntax::Basic) => bre_to_pcre(pattern),
+        _ => pattern.to_string(),
+    };
 
     let mut rg_cmd = resolved_command("rg");
-    // --no-ignore-vcs: match grep -r behavior (don't skip .gitignore'd files).
-    // Without this, rg returns 0 matches for files in .gitignore, causing
-    // false negatives that make AI agents draw wrong conclusions.
-    // Using --no-ignore-vcs (not --no-ignore) so .ignore/.rgignore are still respected.
-    // -H: always emit the filename.
-    // -0: NUL-separate filename. Allows the parser to disambiguate filenames or
-    // content containing `:digits:` patterns (issue #1436).
-    rg_cmd.args(["-nH0", "--no-heading", "--no-ignore-vcs", &rg_pattern, path]);
-
+    // --no-ignore-vcs: match grep -r (don't skip .gitignore'd files), else rg
+    // returns false negatives. -0: NUL-separate the filename from `line:content`
+    // so the parser stays unambiguous for content/paths containing `:` (#1436).
+    rg_cmd.args(["-nH0", "--no-heading", "--no-ignore-vcs"]);
+    match syntax {
+        Some(RegexSyntax::Pcre) => {
+            rg_cmd.arg("--pcre2");
+        }
+        Some(RegexSyntax::Fixed) => {
+            rg_cmd.arg("-F");
+        }
+        _ => {}
+    }
+    rg_cmd.arg(&rg_pattern).arg(path);
     if let Some(ft) = file_type {
         rg_cmd.arg("--type").arg(ft);
     }
-
     for arg in extra_args {
-        // Fix: skip grep-ism -r flag (rg is recursive by default; rg -r means --replace)
-        if arg == "-r" || arg == "--recursive" {
+        // Strip flags rg re-purposes or rejects: -r/--recursive (rg is recursive
+        // by default; rg -r means --replace) and the grep dialect selectors,
+        // which are already applied above as an rg flag / pattern translation.
+        if matches!(
+            arg.as_str(),
+            "-r" | "--recursive"
+                | "-E"
+                | "--extended-regexp"
+                | "-G"
+                | "--basic-regexp"
+                | "-P"
+                | "--perl-regexp"
+                | "-F"
+                | "--fixed-strings"
+        ) {
             continue;
         }
         rg_cmd.arg(arg);
@@ -52,8 +178,12 @@ pub fn run(
 
     let result = exec_capture(&mut rg_cmd)
         .or_else(|_| {
+            // rg unavailable (or it rejected a forwarded flag): fall back to
+            // real grep with the ORIGINAL, untranslated pattern, which grep
+            // interprets natively (BRE by default, or the dialect flag in
+            // extra_args). Without this, `rtk grep` returns nothing on systems
+            // that don't have ripgrep installed.
             let mut grep_cmd = resolved_command("grep");
-            // When we fall back to grep, include all args, not just -rnHZ.
             grep_cmd.args(["-rnHZ", pattern, path]).args(extra_args);
             exec_capture(&mut grep_cmd)
         })
@@ -306,24 +436,140 @@ mod tests {
         assert!(!cleaned.is_empty());
     }
 
-    // Fix: BRE \| alternation is translated to PCRE | for rg
+    // --- issue #1436: regex-syntax detection ---
+
     #[test]
-    fn test_bre_alternation_translated() {
-        let pattern = r"fn foo\|pub.*bar";
-        let rg_pattern = pattern.replace(r"\|", "|");
-        assert_eq!(rg_pattern, "fn foo|pub.*bar");
+    fn test_detect_syntax_default_is_none() {
+        assert_eq!(detect_syntax(&[]), None);
+        assert_eq!(detect_syntax(&["-i".into(), "-n".into()]), None);
     }
 
-    // Fix: -r flag (grep recursive) is stripped from extra_args (rg is recursive by default)
     #[test]
-    fn test_recursive_flag_stripped() {
-        let extra_args: Vec<String> = vec!["-r".to_string(), "-i".to_string()];
-        let filtered: Vec<&String> = extra_args
-            .iter()
-            .filter(|a| *a != "-r" && *a != "--recursive")
-            .collect();
-        assert_eq!(filtered.len(), 1);
-        assert_eq!(filtered[0], "-i");
+    fn test_detect_syntax_dialect_flags() {
+        assert_eq!(detect_syntax(&["-E".into()]), Some(RegexSyntax::Ere));
+        assert_eq!(
+            detect_syntax(&["--extended-regexp".into()]),
+            Some(RegexSyntax::Ere)
+        );
+        assert_eq!(detect_syntax(&["-G".into()]), Some(RegexSyntax::Basic));
+        assert_eq!(detect_syntax(&["-P".into()]), Some(RegexSyntax::Pcre));
+        assert_eq!(detect_syntax(&["-F".into()]), Some(RegexSyntax::Fixed));
+        assert_eq!(
+            detect_syntax(&["--fixed-strings".into()]),
+            Some(RegexSyntax::Fixed)
+        );
+    }
+
+    #[test]
+    fn test_detect_syntax_last_flag_wins() {
+        // GNU grep uses the LAST dialect flag.
+        assert_eq!(
+            detect_syntax(&["-E".into(), "-F".into()]),
+            Some(RegexSyntax::Fixed)
+        );
+    }
+
+    #[test]
+    fn test_detect_syntax_bundled_cluster() {
+        // A dialect char bundled in a short cluster is detected; last wins.
+        assert_eq!(detect_syntax(&["-iE".into()]), Some(RegexSyntax::Ere));
+        assert_eq!(detect_syntax(&["-Fi".into()]), Some(RegexSyntax::Fixed));
+        assert_eq!(detect_syntax(&["-iEF".into()]), Some(RegexSyntax::Fixed));
+    }
+
+    #[test]
+    fn test_detect_syntax_ignores_non_dialect_clusters() {
+        // `-0` and other non-dialect short flags must not match (rg has `-0`).
+        assert_eq!(detect_syntax(&["-0".into()]), None);
+        assert_eq!(detect_syntax(&["-in".into()]), None);
+    }
+
+    #[test]
+    fn test_detect_syntax_stops_at_double_dash() {
+        // A dialect-looking token after `--` is an operand, not a flag.
+        assert_eq!(detect_syntax(&["--".into(), "-E".into()]), None);
+    }
+
+    // --- issue #1436: BRE → rg-regex translation ---
+
+    #[test]
+    fn test_bre_to_pcre_alternation() {
+        // BRE `\|` is alternation; in rg it's literal — translate to `|`.
+        assert_eq!(bre_to_pcre(r"foo\|bar"), "foo|bar");
+    }
+
+    #[test]
+    fn test_bre_to_pcre_grouping() {
+        // BRE `\(...\)` is a group; rg uses `(...)`.
+        assert_eq!(bre_to_pcre(r"\(foo\)\|bar"), "(foo)|bar");
+    }
+
+    #[test]
+    fn test_bre_to_pcre_literal_parens() {
+        // The issue #1436 reproducer: in BRE `delete()` is a literal match for
+        // `delete()`. rg would treat `()` as an empty group matching every
+        // `delete`. Translation must escape the bare parens.
+        assert_eq!(bre_to_pcre("delete()"), r"delete\(\)");
+    }
+
+    #[test]
+    fn test_bre_to_pcre_mixed_literal_and_group() {
+        // `\(group\)` becomes `(group)`; bare `+`, `(`, `)` are BRE literals
+        // and become rg-literal `\+`, `\(`, `\)`.
+        assert_eq!(bre_to_pcre(r"\(g\)+()"), r"(g)\+\(\)");
+    }
+
+    #[test]
+    fn test_bre_to_pcre_quantifiers() {
+        // BRE `\+`/`\?` become rg `+`/`?`; bare `+`/`?` become literals.
+        assert_eq!(bre_to_pcre(r"a\+b\?c"), "a+b?c");
+        assert_eq!(bre_to_pcre("a+b?c"), r"a\+b\?c");
+    }
+
+    #[test]
+    fn test_bre_to_pcre_intervals() {
+        // BRE `\{n,m\}` becomes rg `{n,m}`; bare braces become literals.
+        assert_eq!(bre_to_pcre(r"a\{2,5\}"), "a{2,5}");
+        assert_eq!(bre_to_pcre("{literal}"), r"\{literal\}");
+    }
+
+    #[test]
+    fn test_bre_to_pcre_no_op_for_simple_pattern() {
+        // A pattern with no BRE-specific syntax round-trips unchanged.
+        assert_eq!(bre_to_pcre("ClassRegistry::init"), "ClassRegistry::init");
+        assert_eq!(bre_to_pcre("foo.*bar"), "foo.*bar");
+        assert_eq!(bre_to_pcre(""), "");
+    }
+
+    #[test]
+    fn test_bre_to_pcre_escaped_backslash_then_paren() {
+        // `\\(` = literal backslash + literal `(` in BRE → rg `\\` + `\(`.
+        assert_eq!(bre_to_pcre(r"\\("), r"\\\(");
+    }
+
+    #[test]
+    fn test_bre_to_pcre_escaped_dot_passes_through() {
+        // `\.` is a literal dot in both BRE and rg → unchanged.
+        assert_eq!(bre_to_pcre(r"a\.b"), r"a\.b");
+    }
+
+    #[test]
+    fn test_bre_to_pcre_leading_star_is_literal() {
+        // A leading `*` has nothing to quantify in BRE → literal `\*`. A later
+        // `*` keeps its quantifier meaning.
+        assert_eq!(bre_to_pcre("*abc"), r"\*abc");
+        assert_eq!(bre_to_pcre("a*"), "a*");
+    }
+
+    #[test]
+    fn test_bre_to_pcre_issue_1436_reproducer() {
+        // Alternation works (`\|` -> `|`) and `delete()`'s parens become literal
+        // (`\(\)`), so rg matches `delete()` instead of every `delete`.
+        let pattern = r"private function delete\|try\|catch\|finally\|delete()";
+        assert_eq!(
+            bre_to_pcre(pattern),
+            r"private function delete|try|catch|finally|delete\(\)"
+        );
     }
 
     // --- truncation accuracy ---
