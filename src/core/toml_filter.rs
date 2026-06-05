@@ -311,6 +311,7 @@ const RUST_HANDLED_COMMANDS: &[&str] = &[
     "proxy",
     "verify",
     "learn",
+    "gcc",
 ];
 
 fn compile_filter(name: String, def: TomlFilterDef) -> Result<CompiledFilter, String> {
@@ -1621,8 +1622,8 @@ match_command = "^make\\b"
         let filters = make_filters(BUILTIN_TOML);
         assert_eq!(
             filters.len(),
-            59,
-            "Expected exactly 59 built-in filters, got {}. \
+            58,
+            "Expected exactly 58 built-in filters, got {}. \
              Update this count when adding/removing filters in src/filters/.",
             filters.len()
         );
@@ -1682,8 +1683,8 @@ expected = "output line 1\noutput line 2"
         // All 59 existing filters still present + 1 new = 60
         assert_eq!(
             filters.len(),
-            60,
-            "Expected 60 filters after concat (59 built-in + 1 new)"
+            59,
+            "Expected 60 filters after concat (58 built-in + 1 new)"
         );
 
         // New filter is discoverable

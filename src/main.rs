@@ -9,6 +9,7 @@ mod parser;
 // Re-export command modules for routing
 use cmds::cloud::{aws_cmd, container, curl_cmd, psql_cmd, wget_cmd};
 use cmds::dotnet::{binlog, dotnet_cmd, dotnet_format_report, dotnet_trx};
+use cmds::gcc::gcc_cmd;
 use cmds::git::{diff_cmd, gh_cmd, git, glab_cmd, gt_cmd};
 use cmds::go::{go_cmd, golangci_cmd};
 use cmds::js::{
@@ -724,6 +725,32 @@ enum Commands {
     #[command(name = "golangci-lint")]
     GolangciLint {
         /// Additional golangci-lint arguments
+        #[arg(trailing_var_arg = true, allow_hyphen_values = true)]
+        args: Vec<String>,
+    },
+
+    /// gcc compiler with grouped error output (60-80% token savings)
+    Gcc {
+        #[arg(trailing_var_arg = true, allow_hyphen_values = true)]
+        args: Vec<String>,
+    },
+
+    /// g++ compiler with grouped error output (60-80% token savings)
+    #[command(name = "g++")]
+    Gxx {
+        #[arg(trailing_var_arg = true, allow_hyphen_values = true)]
+        args: Vec<String>,
+    },
+
+    /// clang compiler with grouped error output (60-80% token savings)
+    Clang {
+        #[arg(trailing_var_arg = true, allow_hyphen_values = true)]
+        args: Vec<String>,
+    },
+
+    /// clang++ compiler with grouped error output (60-80% token savings)
+    #[command(name = "clang++")]
+    Clangxx {
         #[arg(trailing_var_arg = true, allow_hyphen_values = true)]
         args: Vec<String>,
     },
@@ -2188,6 +2215,10 @@ fn run_cli() -> Result<i32> {
 
         Commands::GolangciLint { args } => golangci_cmd::run(&args, cli.verbose)?,
 
+        Commands::Gcc { args } => gcc_cmd::run("gcc", &args, cli.verbose)?,
+        Commands::Gxx { args } => gcc_cmd::run("g++", &args, cli.verbose)?,
+        Commands::Clang { args } => gcc_cmd::run("clang", &args, cli.verbose)?,
+        Commands::Clangxx { args } => gcc_cmd::run("clang++", &args, cli.verbose)?,
         Commands::Gradlew { args } => gradlew_cmd::run(&args, cli.verbose)?,
 
         Commands::HookAudit { since } => {
@@ -2530,6 +2561,10 @@ fn is_operational_command(cmd: &Commands) -> bool {
             | Commands::Go { .. }
             | Commands::GolangciLint { .. }
             | Commands::Gt { .. }
+            | Commands::Gcc { .. }
+            | Commands::Gxx { .. }
+            | Commands::Clang { .. }
+            | Commands::Clangxx { .. }
     )
 }
 
