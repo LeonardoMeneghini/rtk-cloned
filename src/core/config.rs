@@ -21,6 +21,8 @@ pub struct Config {
     pub hooks: HooksConfig,
     #[serde(default)]
     pub limits: LimitsConfig,
+    #[serde(default)]
+    pub levels: LevelsConfig,
 }
 
 #[derive(Debug, Serialize, Deserialize, Default)]
@@ -148,6 +150,29 @@ impl Default for LimitsConfig {
 /// Get limits config. Falls back to defaults if config can't be loaded.
 pub fn limits() -> LimitsConfig {
     Config::load().map(|c| c.limits).unwrap_or_default()
+}
+
+fn default_decorative() -> String {
+    "reasonable".to_string()
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+pub struct LevelsConfig {
+    /// `light` | `reasonable` | `high`
+    #[serde(default = "default_decorative")]
+    pub decorative: String,
+    /// Extra commands excluded from the global fallback pipeline (raw passthrough).
+    #[serde(default)]
+    pub exclude: Vec<String>,
+}
+
+impl Default for LevelsConfig {
+    fn default() -> Self {
+        Self {
+            decorative: default_decorative(),
+            exclude: Vec::new(),
+        }
+    }
 }
 
 impl Config {
